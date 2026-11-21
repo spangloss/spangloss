@@ -168,14 +168,17 @@ them). Each judge gets one verdict:
 
 - **Hard task:** catch rate < 85%, **or** look-alike flag rate > 20%.
 - **Small-model problem:** catch rate ≥ 90% **and** look-alike flag rate ≤ 10%.
-  (The owner bracketed these two values on 2026-11-20 and confirms them before the
-  smoke test.)
 - Otherwise: **frontier helps but doesn't solve it.**
+
+If any threshold the verdict rests on (85%, 90%, 10% or 20%) lies inside that rate's
+95% Wilson interval, the verdict is reported as **near threshold**, next to the
+verdict itself.
 
 **The best judge** is the one whose verdict goes furthest toward "small-model
 problem" (small-model problem, then frontier helps, then hard task). A tie goes to
 the higher accuracy on the 322 pooled items, then to the higher catch rate. The
-study's answer is the best judge's verdict.
+study's answer is the best judge's verdict. Picking the best of several judges
+flatters the winner slightly, so the runner-up's verdict is reported too.
 
 ## Second question: source gap
 
@@ -219,3 +222,6 @@ Two limits, stated in the write-up whatever the answer:
   rule and thresholds; the second question on source gap. Replaces the first draft's
   TBD rule (6c73a57). Also confirmed: clean carriers go in the potentially-biased
   table.
+- 2026-11-20, before any judge call (owner): 90% and 10% confirmed; a verdict whose
+  threshold lies inside the rate's 95% interval is reported as "near threshold"; the
+  runner-up's verdict is reported, since choosing the best judge flatters it.
