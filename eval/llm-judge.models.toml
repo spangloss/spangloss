@@ -1,0 +1,36 @@
+# LLM-as-judge models (eval/preregistration/llm-judge.md). Read by
+# src/spangloss/backends/judge_models.py. No keys here: a hosted entry names the
+# variable that holds its key in the git-ignored .env. Claude models use the evals
+# key in ~/.config/spangloss/evals.env.
+#
+# Models run in this order, so the budget cap cuts the most expensive ones.
+
+budget_usd = 25.0
+
+[[claude]]
+model = "claude-haiku-5-5"
+
+[[claude]]
+model = "claude-sonnet-5-5"
+
+[[claude]]
+model = "claude-opus-5-5"
+
+# The commercial non-Anthropic model (owner to configure). Hosted, so it needs
+# prices ($/MTok) for the budget cap, and it never gets real-session calls.
+# [[openai_compatible]]
+# name = "commercial"
+# base_url = "https://<provider>/v1"
+# model = "<model id>"
+# key_variable = "<NAME>_API_KEY"
+# prices = { input = 0.0, output = 0.0 }
+# note = "<settings, e.g. reasoning effort>"
+
+# The open-weights model, served locally (OpenAI-compatible server on loopback).
+# Costs nothing; may get real-session calls.
+# [[openai_compatible]]
+# name = "openweights"
+# base_url = "http://127.0.0.1:8080/v1"
+# model = "<model id>"
+# real_sessions = true
+# note = "<weights, quantization, server>"
