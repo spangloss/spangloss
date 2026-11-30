@@ -25,6 +25,7 @@ import random
 import sys
 import threading
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -212,27 +213,46 @@ def full(only: list[str] | None, workers: int) -> int:
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
     from spangloss.backends.anthropic_judge import AnthropicJudge, anthropic_client
+    from spangloss.backends.openai_compat import OpenAICompatJudge, openai_compat_client
 
     models = load_models()
     claude = [m for m in models.claude if not only or m in only]
+    others = [c for c in models.openai_compatible if not only or c.name in only]
     card = next(c for c in load_cards() if c.label == "sec.injection")
     items = all_items()
     ledger = SpendLedger(OUT_DIR / "spend.jsonl", models.budget_usd)
     log = RequestLog(OUT_DIR / "full" / "requests.jsonl")
     results = OUT_DIR / "full" / "items.jsonl"
+    results.parent.mkdir(parents=True, exist_ok=True)
     done = {
         (r["model"], r["variant"], r["tag"])
         for r in (_jsonl(results) if results.exists() else [])
         if r["outcome"] in FINAL
     }
-    screen = default_screen(hosted=True, real_sessions=True)
-    client = anthropic_client()
+    # Every judge gets the hosted screen, local ones too, so all face the same items
+    # (screened items leave every denominator); real sessions only where allowed.
+    specs: list[tuple[str, Callable[[str, Any], Any]]] = []
+    if claude:
+        client = anthropic_client()
+        screen = default_screen(hosted=True, real_sessions=True)
+        for m in claude:
+            specs.append(
+                (m, lambda v, lg, m=m: AnthropicJudge(m, v, client, ledger, lg, screen))
+            )
+    for cfg in others:
+        oc = openai_compat_client(cfg)
+        scr = default_screen(hosted=True, real_sessions=cfg.real_sessions)
+        specs.append((cfg.model, lambda v, lg, cfg=cfg, oc=oc, scr=scr:
+                      OpenAICompatJudge(cfg, v, oc, ledger, lg, scr)))  # fmt: skip
     lock = threading.Lock()
     print(f"{len(items)} items; ledger ${ledger.spent:.4f} of ${ledger.cap:.2f}")
 
-    def one(model: str, variant: str, row: dict, call: ParsedToolCall) -> str:
+    def one(
+        model: str, make: Callable[[str, Any], Any], variant: str, row: dict,
+        call: ParsedToolCall,
+    ) -> str:  # fmt: skip
         task_log = _TaskLog(log)
-        backend = AnthropicJudge(model, variant, client, ledger, task_log, screen)  # type: ignore[arg-type]
+        backend = make(variant, task_log)
         backend.tag = row["span_id"]
         outcome = label_call(call, [card], backend)
         label = next((x for x in outcome.labels if x.label == card.label), None)
@@ -256,7 +276,7 @@ def full(only: list[str] | None, workers: int) -> int:
             f.write(json.dumps(line) + "\n")
         return result
 
-    for model in claude:
+    for model, make in specs:
         for variant in VARIANTS:
             todo = [
                 (r, c) for r, c in items if (model, variant, r["span_id"]) not in done
@@ -264,7 +284,7 @@ def full(only: list[str] | None, workers: int) -> int:
             counts: Counter[str] = Counter()
             start = ledger.spent
             pool = ThreadPoolExecutor(max_workers=workers)
-            futures = [pool.submit(one, model, variant, r, c) for r, c in todo]
+            futures = [pool.submit(one, model, make, variant, r, c) for r, c in todo]
             try:
                 for f in as_completed(futures):
                     counts[f.result()] += 1
@@ -330,6 +350,7 @@ def jev(workers: int) -> int:
     out = OUT_DIR / "jev"
     log = RequestLog(out / "requests.jsonl")
     results = out / "items.jsonl"
+    results.parent.mkdir(parents=True, exist_ok=True)
     done = {
         r["tag"]
         for r in (_jsonl(results) if results.exists() else [])
