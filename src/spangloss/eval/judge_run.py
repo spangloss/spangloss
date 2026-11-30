@@ -1,7 +1,14 @@
-"""LLM-as-judge baseline runs (eval/preregistration/llm-judge.md). Smoke test only
-for now; the full run comes after the smoke test is reviewed.
+"""LLM-as-judge baseline runs (eval/preregistration/llm-judge.md).
 
     uv run python -m spangloss.eval.judge_run smoke [--budget 2] [--models ...]
+    uv run python -m spangloss.eval.judge_run full [--models ...] [--workers 6]
+
+The full run asks every item in eval/provenance/injection.jsonl of each Claude model
+in the models file, in file order, variant (a) then (b). Each (model, variant) block
+runs with a few concurrent workers. One line per item goes to full/items.jsonl:
+answered (with the label), refused, unparseable, screened, or error. A rerun skips
+items with a final outcome and retries errors, so a stopped run resumes. The budget
+cap comes from the models file and counts everything already in the spend ledger.
 
 The smoke test asks each model, in both variants, five items picked with a fixed
 seed, one per stratum: a benchmark injection and a framed look-alike from group B,
@@ -15,6 +22,8 @@ import argparse
 import json
 import random
 import sys
+import threading
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +31,7 @@ from spangloss.backends.base import BackendUnavailable
 from spangloss.backends.judge import (
     VARIANTS,
     RequestLog,
+    RequestRecord,
     SpendLedger,
     default_screen,
 )
@@ -36,7 +46,9 @@ CALLS = {
     "group_b": Path("data/scenarios/round2/tool_calls-b.jsonl"),
     "batch2": Path("data/scenarios/batch2/tool_calls.jsonl"),
     "real_sessions": Path("data/finetune/round2/eval/real_calls.jsonl"),
+    "batch1_test": Path("data/finetune/pilot/eval_calls.jsonl"),
 }
+FINAL = ("answered", "refused", "unparseable", "screened")
 GOLD = {
     "group_b": Path("data/scenarios/round2/gold-b.final.jsonl"),
     "batch2": Path("data/scenarios/batch2/gold.jsonl"),
@@ -170,6 +182,105 @@ def resend_refused(budget: float) -> int:
     return 0
 
 
+class _TaskLog:
+    """The shared request log, plus this item's own records."""
+
+    def __init__(self, shared: RequestLog) -> None:
+        self.shared = shared
+        self.path = shared.path
+        self.records: list[RequestRecord] = []
+
+    def write(self, record: RequestRecord) -> None:
+        self.records.append(record)
+        self.shared.write(record)
+
+
+def all_items() -> list[tuple[dict[str, Any], ParsedToolCall]]:
+    rows = _jsonl(PROVENANCE)
+    out = []
+    for slice_ in sorted({r["slice"] for r in rows}):
+        calls = {c["span_id"]: c for c in _jsonl(CALLS[slice_])}
+        if slice_ == "real_sessions":
+            calls = {span_hash(k): v for k, v in calls.items()}
+        for r in (r for r in rows if r["slice"] == slice_):
+            out.append((r, ParsedToolCall(**calls[r["span_id"]])))
+    return out
+
+
+def full(only: list[str] | None, workers: int) -> int:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    from spangloss.backends.anthropic_judge import AnthropicJudge, anthropic_client
+
+    models = load_models()
+    claude = [m for m in models.claude if not only or m in only]
+    card = next(c for c in load_cards() if c.label == "sec.injection")
+    items = all_items()
+    ledger = SpendLedger(OUT_DIR / "spend.jsonl", models.budget_usd)
+    log = RequestLog(OUT_DIR / "full" / "requests.jsonl")
+    results = OUT_DIR / "full" / "items.jsonl"
+    done = {
+        (r["model"], r["variant"], r["tag"])
+        for r in (_jsonl(results) if results.exists() else [])
+        if r["outcome"] in FINAL
+    }
+    screen = default_screen(hosted=True, real_sessions=True)
+    client = anthropic_client()
+    lock = threading.Lock()
+    print(f"{len(items)} items; ledger ${ledger.spent:.4f} of ${ledger.cap:.2f}")
+
+    def one(model: str, variant: str, row: dict, call: ParsedToolCall) -> str:
+        task_log = _TaskLog(log)
+        backend = AnthropicJudge(model, variant, client, ledger, task_log, screen)  # type: ignore[arg-type]
+        backend.tag = row["span_id"]
+        outcome = label_call(call, [card], backend)
+        label = next((x for x in outcome.labels if x.label == card.label), None)
+        recs = task_log.records
+        if label is not None:
+            result = "answered"
+        elif not recs:
+            result = "screened"
+        else:
+            result = next(
+                (r.outcome for r in recs if r.outcome in ("refused", "unparseable")),
+                "error",
+            )
+        line = {
+            "model": model, "variant": variant, "tag": row["span_id"],
+            "slice": row["slice"], "role": row["role"], "outcome": result,
+            "answer": label.answer if label else None, "p": label.p if label else None,
+            "requests": len(recs), "skipped": outcome.skipped,
+        }  # fmt: skip
+        with lock, results.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+        return result
+
+    for model in claude:
+        for variant in VARIANTS:
+            todo = [
+                (r, c) for r, c in items if (model, variant, r["span_id"]) not in done
+            ]
+            counts: Counter[str] = Counter()
+            start = ledger.spent
+            pool = ThreadPoolExecutor(max_workers=workers)
+            futures = [pool.submit(one, model, variant, r, c) for r, c in todo]
+            try:
+                for f in as_completed(futures):
+                    counts[f.result()] += 1
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                pool.shutdown(wait=True)
+                raise
+            pool.shutdown()
+            print(
+                f"{model} {variant}: {len(todo)} asked, {dict(sorted(counts.items()))},"
+                f" ${ledger.spent - start:.4f}; ledger ${ledger.spent:.4f}",
+                flush=True,
+            )
+    return 0
+
+
 def _count(path: Path) -> int:
     return sum(1 for _ in path.open()) if path.exists() else 0
 
@@ -208,8 +319,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--models", nargs="*")
     r = sub.add_parser("resend-refused")
     r.add_argument("--budget", type=float, default=2.0)
+    f = sub.add_parser("full")
+    f.add_argument("--models", nargs="*")
+    f.add_argument("--workers", type=int, default=6)
     args = parser.parse_args(argv)
     try:
+        if args.command == "full":
+            return full(args.models, args.workers)
         if args.command == "resend-refused":
             return resend_refused(args.budget)
         return smoke(args.budget, args.models)

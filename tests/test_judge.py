@@ -146,6 +146,32 @@ def test_ledger_caps_and_persists(data_dir: Path) -> None:
     assert ledger(data_dir, cap=1.0).spent == pytest.approx(0.6)
 
 
+def test_reservations_hold_until_recorded(data_dir: Path) -> None:
+    import threading
+
+    book = ledger(data_dir, cap=1.0)
+    admitted: list[int] = []
+
+    def take(i: int) -> None:
+        try:
+            book.reserve(0.3)
+            admitted.append(i)
+        except BudgetExhausted:
+            pass
+
+    threads = [threading.Thread(target=take, args=(i,)) for i in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(admitted) == 3  # 3 x 0.3 fits under 1.0; a fourth would not
+    for _ in admitted:
+        book.record("m", 0.1, reserved=0.3)
+    assert book.pending == pytest.approx(0.0)
+    assert book.spent == pytest.approx(0.3)
+    book.reserve(0.6)  # released reservations make room again
+
+
 def test_logs_refuse_paths_outside_data(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="under"):
         RequestLog(tmp_path.parent / "elsewhere.jsonl")

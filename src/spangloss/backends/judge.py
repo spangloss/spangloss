@@ -24,6 +24,7 @@ import json
 import math
 import os
 import stat
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -196,31 +197,41 @@ def estimate_input_tokens(system: str, user: str) -> int:
 
 
 class SpendLedger:
-    """A persistent spend total with a hard cap. Each request reserves its worst case
-    first; the actual cost replaces the reservation once usage is known. A request
-    whose usage is unknown (an error after sending) keeps its reservation."""
+    """A persistent spend total with a hard cap, safe across threads. Each request
+    reserves its worst case first, and the reservation counts against the cap until
+    the request records its actual cost, so concurrent requests can't overshoot it.
+    A request whose usage is unknown (an error after sending) records its
+    reservation as spend."""
 
     def __init__(self, path: Path, cap_usd: float = DEFAULT_BUDGET_USD) -> None:
         _under_data(path)
         self.path = path
         self.cap = cap_usd
         self.spent = 0.0
+        self.pending = 0.0
+        self._lock = threading.Lock()
         if path.exists():
             with path.open(encoding="utf-8") as f:
                 self.spent = sum(json.loads(line)["usd"] for line in f if line.strip())
 
     def reserve(self, usd: float) -> None:
-        if self.spent + usd > self.cap:
-            raise BudgetExhausted(
-                f"budget cap reached: ${self.spent:.4f} spent of ${self.cap:.2f};"
-                f" the next request could cost up to ${usd:.4f}"
-            )
+        with self._lock:
+            if self.spent + self.pending + usd > self.cap:
+                raise BudgetExhausted(
+                    f"budget cap reached: ${self.spent:.4f} spent and"
+                    f" ${self.pending:.4f} reserved of ${self.cap:.2f}; the next"
+                    f" request could cost up to ${usd:.4f}"
+                )
+            self.pending += usd
 
-    def record(self, model: str, usd: float) -> None:
-        self.spent += usd
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"model": model, "usd": usd, "at": _now()}) + "\n")
+    def record(self, model: str, usd: float, reserved: float = 0.0) -> None:
+        """Record actual spend and release the request's reservation."""
+        with self._lock:
+            self.spent += usd
+            self.pending = max(0.0, self.pending - reserved)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"model": model, "usd": usd, "at": _now()}) + "\n")
 
 
 # ---------- request log ----------
@@ -253,11 +264,14 @@ class RequestLog:
     def __init__(self, path: Path) -> None:
         _under_data(path)
         self.path = path
+        self._lock = threading.Lock()
 
     def write(self, record: RequestRecord) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(asdict(record), ensure_ascii=False) + "\n")
+        line = json.dumps(asdict(record), ensure_ascii=False) + "\n"
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(line)
 
 
 # ---------- retries and timing ----------

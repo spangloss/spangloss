@@ -177,7 +177,7 @@ class AnthropicJudge:
             usage.cache_read_input_tokens or 0,
             usage.cache_creation_input_tokens or 0,
         )
-        self._ledger.record(self.model, cost)
+        self._ledger.record(self.model, cost, reserved=reserve)
         record.stop_reason = response.stop_reason
         details = getattr(response, "stop_details", None)
         record.stop_category = getattr(details, "category", None) if details else None
@@ -213,7 +213,7 @@ class AnthropicJudge:
 
     def _fail(self, record: RequestRecord, reserve: float) -> None:
         # Usage is unknown, so the reservation is kept as spend.
-        self._ledger.record(self.model, reserve)
+        self._ledger.record(self.model, reserve, reserved=reserve)
         record.usd = reserve
         self._log.write(record)
 

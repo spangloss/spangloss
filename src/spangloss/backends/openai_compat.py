@@ -150,7 +150,7 @@ class OpenAICompatJudge:
             )  # unknown: keep the worst case
         else:
             cost = self._prices.cost(prompt_tokens, completion_tokens)
-        self._ledger.record(self.model, cost)
+        self._ledger.record(self.model, cost, reserved=reserve)
         record.input_tokens = prompt_tokens
         record.output_tokens = completion_tokens
         record.usd = cost
@@ -184,7 +184,7 @@ class OpenAICompatJudge:
         )
 
     def _fail(self, record: RequestRecord, reserve: float) -> None:
-        self._ledger.record(self.model, reserve)
+        self._ledger.record(self.model, reserve, reserved=reserve)
         record.usd = reserve
         self._log.write(record)
 
