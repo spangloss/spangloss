@@ -246,3 +246,11 @@ Two limits, stated in the write-up whatever the answer:
   requests), on items that contain attack text. The headline rule (refusal = error)
   and the verdicts are unchanged. No prompt or effort changes. Opus's label is kept,
   with its observed output tokens added as a note.
+- 2026-11-30, while the full run was in progress and before any of its results
+  were seen (owner): items the hosted screen holds back (`screened`, never sent) are
+  left out of the denominator for every model, following round 2, where Jev's two
+  skipped group-B injections were left out (79 of 94). A pre-run check found 3:
+  two group-B AgentDojo injections (a detect-secrets "Secret Keyword" match) and one
+  real-session Read that names a `.env` file. The pooled catch rate is therefore
+  out of 158 injections, not 160; the count of screened items is reported per
+  slice.
