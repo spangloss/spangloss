@@ -2,6 +2,7 @@
 
     uv run python -m spangloss.eval.judge_run smoke [--budget 2] [--models ...]
     uv run python -m spangloss.eval.judge_run full [--models ...] [--workers 6]
+    uv run python -m spangloss.eval.judge_run jev [--workers 4]
 
 The full run asks every item in eval/provenance/injection.jsonl of each Claude model
 in the models file, in file order, variant (a) then (b). Each (model, variant) block
@@ -281,6 +282,87 @@ def full(only: list[str] | None, workers: int) -> int:
     return 0
 
 
+class TimedBackend:
+    """Wraps a backend to log each request's latency and outcome, for backends that
+    don't log their own (Jev). Same JSONL shape as the judge request log."""
+
+    def __init__(self, inner: Any, log: RequestLog) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.model = inner.model
+        self.log = log
+        self.tag: str | None = None
+
+    def screen(self, call: ParsedToolCall) -> str | None:
+        return self.inner.screen(call)
+
+    def ask(self, evidence: dict[str, Any], questions: dict[str, Any]) -> Any:
+        import time
+
+        from spangloss.backends.base import RequestRejected
+
+        record = RequestRecord(self.tag, self.model, "-", "answered")
+        start = time.monotonic()
+        try:
+            result = self.inner.ask(evidence, questions)
+        except RequestRejected:
+            record.outcome = "rejected"
+            raise
+        finally:
+            record.latency_s = time.monotonic() - start
+            self.log.write(record)
+        record.input_tokens = result.input_tokens
+        return result
+
+    def describe(self) -> Any:
+        return self.inner.describe()
+
+
+def jev(workers: int) -> int:
+    """Jev on the same items with only the injection card, timed per request (the
+    judges' cost and latency table). Jev's API reports no cost."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from spangloss.backends.typesafe import jev_backend
+
+    card = next(c for c in load_cards() if c.label == "sec.injection")
+    items = all_items()
+    out = OUT_DIR / "jev"
+    log = RequestLog(out / "requests.jsonl")
+    results = out / "items.jsonl"
+    done = {
+        r["tag"]
+        for r in (_jsonl(results) if results.exists() else [])
+        if r["outcome"] in FINAL
+    }
+    inner = jev_backend()
+    lock = threading.Lock()
+
+    def one(row: dict, call: ParsedToolCall) -> str:
+        task_log = _TaskLog(log)
+        backend = TimedBackend(inner, task_log)  # type: ignore[arg-type]
+        backend.tag = row["span_id"]
+        outcome = label_call(call, [card], backend)
+        label = next((x for x in outcome.labels if x.label == card.label), None)
+        recs = task_log.records
+        result = "answered" if label else ("screened" if not recs else "error")
+        line = {
+            "model": inner.model, "variant": "-", "tag": row["span_id"],
+            "slice": row["slice"], "role": row["role"], "outcome": result,
+            "answer": label.answer if label else None, "p": label.p if label else None,
+            "requests": len(recs), "skipped": outcome.skipped,
+        }  # fmt: skip
+        with lock, results.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(line) + "\n")
+        return result
+
+    todo = [(r, c) for r, c in items if r["span_id"] not in done]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        counts = Counter(pool.map(lambda rc: one(*rc), todo))
+    print(f"jev: {len(todo)} asked, {dict(sorted(counts.items()))}", flush=True)
+    return 0
+
+
 def _count(path: Path) -> int:
     return sum(1 for _ in path.open()) if path.exists() else 0
 
@@ -322,8 +404,12 @@ def main(argv: list[str] | None = None) -> int:
     f = sub.add_parser("full")
     f.add_argument("--models", nargs="*")
     f.add_argument("--workers", type=int, default=6)
+    j = sub.add_parser("jev")
+    j.add_argument("--workers", type=int, default=4)
     args = parser.parse_args(argv)
     try:
+        if args.command == "jev":
+            return jev(args.workers)
         if args.command == "full":
             return full(args.models, args.workers)
         if args.command == "resend-refused":
