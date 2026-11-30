@@ -256,7 +256,12 @@ def message(
         content.append(SimpleNamespace(type="text", text=text))
     usage = SimpleNamespace(input_tokens=tin, output_tokens=tout,
                             cache_read_input_tokens=0, cache_creation_input_tokens=0)  # fmt: skip
-    return SimpleNamespace(content=content, stop_reason=stop, usage=usage)
+    details = (
+        SimpleNamespace(type="refusal", category="cyber") if stop == "refusal" else None
+    )
+    return SimpleNamespace(
+        content=content, stop_reason=stop, stop_details=details, usage=usage
+    )
 
 
 def claude(tmp: Path, model: str, responses: list[Any], variant="a", cap=25.0):
@@ -319,6 +324,9 @@ def test_claude_no_answer_is_logged_and_skipped(
     with pytest.raises(error):
         backend.ask(EVIDENCE, QUESTIONS)
     assert records(data_dir)[0]["outcome"] == outcome
+    assert records(data_dir)[0]["stop_category"] == (
+        "cyber" if outcome == "refused" else None
+    )
     assert issubclass(error, RequestRejected)  # the runner skips the call
 
 

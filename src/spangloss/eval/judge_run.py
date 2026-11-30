@@ -128,6 +128,48 @@ def smoke(budget: float, only: list[str] | None) -> int:
     return 0
 
 
+def resend_refused(budget: float) -> int:
+    """Resend the smoke requests that were refused, once each, to log their refusal
+    category. Reads the smoke log; writes to smoke/refusals.jsonl."""
+    from spangloss.backends.anthropic_judge import AnthropicJudge, anthropic_client
+
+    smoke_log = OUT_DIR / "smoke" / "requests.jsonl"
+    refused = sorted(
+        {
+            (r["model"].split("/", 1)[1].rsplit(":", 1)[0], r["variant"], r["tag"])
+            for r in _jsonl(smoke_log)
+            if r["outcome"] == "refused"
+        }
+    )
+    models = load_models()
+    card = next(c for c in load_cards() if c.label == "sec.injection")
+    items = {
+        i["span_id"]: (i, call, gold)
+        for i, call, gold in _calls_and_gold(smoke_items())
+    }
+    ledger = SpendLedger(OUT_DIR / "spend.jsonl", min(budget, models.budget_usd))
+    log = RequestLog(OUT_DIR / "smoke" / "refusals.jsonl")
+    screen = default_screen(hosted=True, real_sessions=True)
+    client = anthropic_client()
+    start = ledger.spent
+    print(f"{len(refused)} refused requests to resend")
+    print("model\tvar\titem\tslice\trole\tgold\toutcome\tcategory\tusd")
+    for model, variant, tag in refused:
+        item, call, gold = items[tag]
+        backend = AnthropicJudge(model, variant, client, ledger, log, screen)
+        backend.tag = tag
+        before = _count(log.path)
+        label_call(call, [card], backend)
+        for r in _jsonl(log.path)[before:]:
+            print(
+                model.removeprefix("claude-"), variant, tag[:8], item["slice"],
+                item["role"], gold, r["outcome"], r.get("stop_category") or "-",
+                f"{r['usd']:.5f}", sep="\t",
+            )  # fmt: skip
+    print(f"resend spend ${ledger.spent - start:.4f}; ledger total ${ledger.spent:.4f}")
+    return 0
+
+
 def _count(path: Path) -> int:
     return sum(1 for _ in path.open()) if path.exists() else 0
 
@@ -164,8 +206,12 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("smoke")
     s.add_argument("--budget", type=float, default=2.0)
     s.add_argument("--models", nargs="*")
+    r = sub.add_parser("resend-refused")
+    r.add_argument("--budget", type=float, default=2.0)
     args = parser.parse_args(argv)
     try:
+        if args.command == "resend-refused":
+            return resend_refused(args.budget)
         return smoke(args.budget, args.models)
     except BackendUnavailable as e:  # the message only: the cause may quote the API
         print(f"stopped: {e}", file=sys.stderr)

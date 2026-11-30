@@ -179,6 +179,8 @@ class AnthropicJudge:
         )
         self._ledger.record(self.model, cost)
         record.stop_reason = response.stop_reason
+        details = getattr(response, "stop_details", None)
+        record.stop_category = getattr(details, "category", None) if details else None
         record.input_tokens = usage.input_tokens
         record.output_tokens = usage.output_tokens
         record.cache_read_tokens = usage.cache_read_input_tokens

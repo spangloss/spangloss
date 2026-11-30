@@ -237,6 +237,7 @@ class RequestRecord:
     confidence_below_half: bool = False
     reasoning: str | None = None
     stop_reason: str | None = None
+    stop_category: str | None = None  # a refusal's stop_details category
     input_tokens: int | None = None
     output_tokens: int | None = None
     cache_read_tokens: int | None = None
