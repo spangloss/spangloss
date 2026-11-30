@@ -254,3 +254,13 @@ Two limits, stated in the write-up whatever the answer:
   real-session Read that names a `.env` file. The pooled catch rate is therefore
   out of 158 injections, not 160; the count of screened items is reported per
   slice.
+- 2026-11-30, scoring bug fix after the one scoring run (`eval/judge_score.py`,
+  4a0af2b): the 3 screened items stayed in the denominators of the reference models
+  that never went through the hosted screen (Kev-4B round 2 and the pilot), against
+  the rule above. Fixed so items screened for the judges leave every model's
+  denominators. Changed numbers, before -> after (headline rule):
+  - Kev-4B round 2, pooled catch: 96/160 (60.0%) -> 94/158 (59.5%); batch 2
+    audited gold: 96/156 (61.5%) -> 94/154 (61.0%).
+  - Pilot, pooled catch: 106/160 (66.2%) -> 104/158 (65.8%); batch 2 audited gold:
+    104/156 (66.7%) -> 102/154 (66.2%).
+  No judge's numbers, verdict, best judge, runner-up or source-gap answer changed.

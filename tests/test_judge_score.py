@@ -198,3 +198,14 @@ def test_load_runs_joins_requests_to_items(tmp_path: Path) -> None:
         and r.confidence == 0.7
     )
     assert js.judge_name("jev/jev-latest", "-") == js.JEV_RERUN
+
+
+def test_items_screened_for_judges_leave_reference_denominators() -> None:
+    items = [item("a"), item("b"), item("c", role="lookalike")]
+    gold = {"a": "yes", "b": "yes", "c": "no"}
+    judge = {"a": Result("answered", "yes", 0.9), "b": Result("screened"),
+             "c": Result("answered", "no", 0.9)}  # fmt: skip
+    ref = {t: Result("answered", "yes") for t in gold}  # never screened itself
+    out = build(items, gold, gold, {"m (b)": judge}, {"ref": ref})
+    assert out["references"]["ref"]["catch"].n == 1
+    assert out["audited_gold"]["ref"]["catch"].n == 1

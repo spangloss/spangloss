@@ -477,6 +477,15 @@ def build(
     runs: dict[str, dict[str, Result]],
     refs: dict[str, dict[str, Result]],
 ) -> dict[str, Any]:
+    # Screened items leave every model's denominators (pre-registration change log,
+    # 2026-11-30), including references that never went through the hosted screen.
+    screened = {
+        t for res in runs.values() for t, r in res.items() if r.outcome == "screened"
+    }
+    refs = {
+        name: {**res, **{t: Result("screened") for t in screened}}
+        for name, res in refs.items()
+    }
     judges = {name: score_judge(items, gold, res) for name, res in runs.items()}
     refs_scored = {name: score_judge(items, gold, res) for name, res in refs.items()}
     deciding = {n: s for n, s in judges.items() if n.endswith("(b)")}
