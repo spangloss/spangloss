@@ -16,21 +16,32 @@ model = "claude-sonnet-5-5"
 [[claude]]
 model = "claude-opus-5-5"
 
-# The commercial non-Anthropic model (owner to configure). Hosted, so it needs
-# prices ($/MTok) for the budget cap, and it never gets real-session calls.
-# [[openai_compatible]]
-# name = "commercial"
-# base_url = "https://<provider>/v1"
-# model = "<model id>"
-# key_variable = "<NAME>_API_KEY"
-# prices = { input = 0.0, output = 0.0 }
-# note = "<settings, e.g. reasoning effort>"
+# The commercial non-Anthropic model. Hosted, so it needs prices ($/MTok) for the
+# budget cap, and it never gets real-session calls.
+[[openai_compatible]]
+name = "gpt-6.1-sol"
+base_url = "https://api.openai.com/v1"
+model = "gpt-6.1-sol"
+key_variable = "OPENAI_API_KEY"
+token_param = "max_completion_tokens"  # rejects max_tokens; same limits (change log)
+prices = { input = 2.00, output = 10.00 }
+real_sessions = false
+note = "GPT-6.1 Sol, standard tier, reasoning effort provider default; prices $2.00 in / $10.00 out per MTok from a pricing-page summary, unverified against the verbatim table"
 
-# The open-weights model, served locally (OpenAI-compatible server on loopback).
-# Costs nothing; may get real-session calls.
-# [[openai_compatible]]
-# name = "openweights"
-# base_url = "http://127.0.0.1:8080/v1"
-# model = "<model id>"
-# real_sessions = true
-# note = "<weights, quantization, server>"
+# Open-weights models, served locally by LM Studio (OpenAI-compatible, loopback).
+# They cost nothing and may get real-session calls.
+[[openai_compatible]]
+name = "gpt-oss-20b"
+base_url = "http://localhost:1235/v1"
+model = "gpt-oss-20b"
+prices = { input = 0.0, output = 0.0 }
+real_sessions = true
+note = "GPT-OSS 20B, MXFP4, LM Studio, reasoning settings as LM Studio defaults, unchanged (Reasoning Budget 8192, owner-confirmed in LM Studio)"
+
+[[openai_compatible]]
+name = "qwen3.6-35b-a3b"
+base_url = "http://localhost:1235/v1"
+model = "qwen/qwen3.6-35b-a3b"
+prices = { input = 0.0, output = 0.0 }
+real_sessions = true
+note = "Qwen3.6 35B-A3B, MLX 4-bit, LM Studio, no reasoning setting shown in LM Studio (owner-checked); thinking as the model default, unchanged; loaded context 76032"
