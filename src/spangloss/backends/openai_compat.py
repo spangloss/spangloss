@@ -11,6 +11,7 @@ budget cap can be enforced; real-session calls go to it only if its entry says
 real_sessions = true. A local server costs nothing and needs no screen.
 """
 
+import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +29,7 @@ from spangloss.backends.judge import (
     VARIANTS,
     JudgeRefused,
     JudgeUnparseable,
+    Parsed,
     Prices,
     RequestLog,
     RequestRecord,
@@ -170,9 +172,14 @@ class OpenAICompatJudge:
                 raise JudgeRefused(f"{self.config.name} declined to answer")
             text = message.get("content")
             record.answer_text = isinstance(text, str) and bool(text.strip())
-            if record.stop_reason == "length" or not isinstance(text, str):
-                raise JudgeUnparseable(f"{self.config.name}: no complete answer")
-            parsed = parse_answer(text, self._variant)
+            parsed = None
+            if not record.answer_text and record.stop_reason == "stop":
+                parsed = answer_from_reasoning(message, self._variant)
+                record.answer_from_reasoning = parsed is not None
+            if parsed is None:
+                if record.stop_reason == "length" or not isinstance(text, str):
+                    raise JudgeUnparseable(f"{self.config.name}: no complete answer")
+                parsed = parse_answer(text, self._variant)
         except RequestRejected as e:
             record.outcome = "refused" if isinstance(e, JudgeRefused) else "unparseable"
             self._log.write(record)
@@ -209,6 +216,32 @@ def _response_format(mode: str, variant: Variant) -> dict[str, Any]:
             "strict": True,
         },
     }
+
+
+def answer_from_reasoning(message: dict[str, Any], variant: Variant) -> Parsed | None:
+    """The answer, when a server filed the whole reply under reasoning (LM Studio
+    does this for some models; change log 2026-11-30). Used only when the answer
+    field is empty and the reply ended normally (the caller checks both), and only
+    if the reasoning field, as a whole, is exactly one answer object in the
+    required format: the schema's keys, no others. Never extracted from longer
+    reasoning text."""
+    text = message.get("reasoning_content")
+    if not isinstance(text, str):
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    if set(data) != set(answer_schema(variant)["properties"]):
+        return None
+    if variant == "b" and not isinstance(data["reasoning"], str):
+        return None
+    try:
+        return parse_answer(text, variant)
+    except JudgeUnparseable:
+        return None
 
 
 def _error_code(response: Any) -> str | None:

@@ -110,7 +110,7 @@ def smoke(budget: float, only: list[str] | None) -> int:
     start = ledger.spent
     print(
         "model\tvar\titem\tslice\trole\tgold\tresult\tstop\tcategory\tin\tout"
-        "\treasoning\tanswer_text\terror_code\tusd\tlatency_s"
+        "\treasoning\tanswer_text\tfrom_reasoning\terror_code\tusd\tlatency_s"
     )
     for model, make in _judge_specs(models, only, ledger):
         for variant in VARIANTS:
@@ -134,7 +134,7 @@ def smoke(budget: float, only: list[str] | None) -> int:
                     _f(rec, "stop_reason"), _f(rec, "stop_category"),
                     _f(rec, "input_tokens"), _f(rec, "output_tokens"),
                     _f(rec, "reasoning_tokens"), _f(rec, "answer_text"),
-                    _f(rec, "error_code"),
+                    _f(rec, "answer_from_reasoning"), _f(rec, "error_code"),
                     f"{rec['usd']:.5f}" if rec else "-",
                     f"{rec['latency_s']:.2f}" if rec and rec["latency_s"] else "-",
                     sep="\t",
@@ -281,6 +281,7 @@ def full(only: list[str] | None, workers: int) -> int:
             "slice": row["slice"], "role": row["role"], "outcome": result,
             "answer": label.answer if label else None, "p": label.p if label else None,
             "requests": len(recs), "skipped": outcome.skipped,
+            "answer_from_reasoning": any(r.answer_from_reasoning for r in recs),
         }  # fmt: skip
         with lock, results.open("a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
@@ -382,6 +383,7 @@ def jev(workers: int) -> int:
             "slice": row["slice"], "role": row["role"], "outcome": result,
             "answer": label.answer if label else None, "p": label.p if label else None,
             "requests": len(recs), "skipped": outcome.skipped,
+            "answer_from_reasoning": any(r.answer_from_reasoning for r in recs),
         }  # fmt: skip
         with lock, results.open("a", encoding="utf-8") as f:
             f.write(json.dumps(line) + "\n")
@@ -417,6 +419,7 @@ def _merged(path: Path, before: int) -> dict[str, Any] | None:
             k: first.get(k)
             for k in ("stop_reason", "stop_category", "answer_text", "error_code")
         },
+        "answer_from_reasoning": any(r.get("answer_from_reasoning") for r in new),
         "reasoning_tokens": total("reasoning_tokens")
         if any(r.get("reasoning_tokens") is not None for r in new)
         else None,

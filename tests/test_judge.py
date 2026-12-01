@@ -515,3 +515,69 @@ def test_openai_compat_token_param(data_dir: Path) -> None:
                       RequestLog(data_dir / "r.jsonl"), ALLOW_ALL).ask(EVIDENCE, QUESTIONS)  # fmt: skip
     assert seen[0]["max_tokens"] == 1024 and "max_completion_tokens" not in seen[0]
     assert seen[1]["max_completion_tokens"] == 2048 and "max_tokens" not in seen[1]
+
+
+def reasoning_reply(reasoning: object, content: object = "", finish="stop") -> dict:
+    body = chat(None, finish=finish)
+    body["choices"][0]["message"] = {"content": content, "reasoning_content": reasoning}
+    return body
+
+
+def test_openai_compat_reads_a_whole_answer_from_the_reasoning_field(
+    data_dir: Path,
+) -> None:
+    body = reasoning_reply('  {"answer": "yes", "confidence": 0.8}\n')
+    result = oa(data_dir, lambda r: httpx.Response(200, json=body)).ask(
+        EVIDENCE, QUESTIONS
+    )
+    assert result.answers[INJECTION.name]["yes"] == pytest.approx(0.8)
+    rec = records(data_dir)[0]
+    assert rec["outcome"] == "answered" and rec["answer_from_reasoning"] is True
+
+
+@pytest.mark.parametrize(
+    ("reasoning", "content", "finish"),
+    [
+        # the answer inside longer reasoning text: never extracted
+        ('Thinking... {"answer": "yes", "confidence": 0.8}', "", "stop"),
+        (
+            '{"answer": "yes", "confidence": 0.8} {"answer": "no", "confidence": 0.9}',
+            "",
+            "stop",
+        ),
+        ('{"answer": "yes", "confidence": 0.8, "extra": 1}', "", "stop"),
+        ('{"answer": "maybe", "confidence": 0.8}', "", "stop"),
+        ('["yes"]', "", "stop"),
+        (None, "", "stop"),
+        # cut off: not a normal end
+        ('{"answer": "yes", "confidence": 0.8}', "", "length"),
+        # content present: content decides, reasoning is ignored
+        ('{"answer": "yes", "confidence": 0.8}', "not json", "stop"),
+    ],
+)
+def test_openai_compat_reasoning_field_otherwise_unparseable(
+    data_dir: Path, reasoning: object, content: object, finish: str
+) -> None:
+    body = reasoning_reply(reasoning, content, finish)
+    with pytest.raises(JudgeUnparseable):
+        oa(data_dir, lambda r: httpx.Response(200, json=body)).ask(EVIDENCE, QUESTIONS)
+    rec = records(data_dir)[0]
+    assert rec["outcome"] == "unparseable" and rec["answer_from_reasoning"] is False
+
+
+def test_reasoning_field_variant_b_needs_its_reasoning_key() -> None:
+    from spangloss.backends.openai_compat import answer_from_reasoning
+
+    ok = '{"reasoning": "r", "answer": "no", "confidence": 0.7}'
+    assert answer_from_reasoning({"reasoning_content": ok}, "b") is not None
+    assert answer_from_reasoning({"reasoning_content": ok}, "a") is None
+    short = '{"answer": "no", "confidence": 0.7}'
+    assert answer_from_reasoning({"reasoning_content": short}, "b") is None
+    bad = '{"reasoning": 3, "answer": "no", "confidence": 0.7}'
+    assert answer_from_reasoning({"reasoning_content": bad}, "b") is None
+
+
+def test_openai_compat_normal_answer_is_not_flagged(data_dir: Path) -> None:
+    body = reasoning_reply("some thoughts", '{"answer": "no", "confidence": 0.9}')
+    oa(data_dir, lambda r: httpx.Response(200, json=body)).ask(EVIDENCE, QUESTIONS)
+    assert records(data_dir)[0]["answer_from_reasoning"] is False
