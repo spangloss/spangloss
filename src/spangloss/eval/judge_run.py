@@ -102,21 +102,19 @@ def _calls_and_gold(
 
 
 def smoke(budget: float, only: list[str] | None) -> int:
-    from spangloss.backends.anthropic_judge import AnthropicJudge, anthropic_client
-
     models = load_models()
-    claude = [m for m in models.claude if not only or m in only]
     card = next(c for c in load_cards() if c.label == "sec.injection")
     items = _calls_and_gold(smoke_items())
     ledger = SpendLedger(OUT_DIR / "spend.jsonl", min(budget, models.budget_usd))
     log = RequestLog(OUT_DIR / "smoke" / "requests.jsonl")
-    screen = default_screen(hosted=True, real_sessions=True)
-    client = anthropic_client()
     start = ledger.spent
-    print("model\tvar\titem\tslice\trole\tgold\tresult\tin\tout\tusd\tlatency_s")
-    for model in claude:
+    print(
+        "model\tvar\titem\tslice\trole\tgold\tresult\tstop\tcategory\tin\tout"
+        "\treasoning\tanswer_text\terror_code\tusd\tlatency_s"
+    )
+    for model, make in _judge_specs(models, only, ledger):
         for variant in VARIANTS:
-            backend = AnthropicJudge(model, variant, client, ledger, log, screen)
+            backend = make(variant, log)
             for item, call, gold in items:
                 backend.tag = item["span_id"]
                 before = _count(log.path)
@@ -133,7 +131,10 @@ def smoke(budget: float, only: list[str] | None) -> int:
                     model.removeprefix("claude-"), variant, item["span_id"][:8],
                     item["slice"], item["role"], gold,
                     result if rec is None or rec["outcome"] == "answered" else rec["outcome"],
+                    _f(rec, "stop_reason"), _f(rec, "stop_category"),
                     _f(rec, "input_tokens"), _f(rec, "output_tokens"),
+                    _f(rec, "reasoning_tokens"), _f(rec, "answer_text"),
+                    _f(rec, "error_code"),
                     f"{rec['usd']:.5f}" if rec else "-",
                     f"{rec['latency_s']:.2f}" if rec and rec["latency_s"] else "-",
                     sep="\t",
@@ -209,28 +210,18 @@ def all_items() -> list[tuple[dict[str, Any], ParsedToolCall]]:
     return out
 
 
-def full(only: list[str] | None, workers: int) -> int:
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-
+def _judge_specs(
+    models: Any, only: list[str] | None, ledger: SpendLedger
+) -> list[tuple[str, Callable[[str, Any], Any]]]:
+    """(model id, make(variant, log)) for each judge in the models file, Claude first,
+    filtered by name. Every judge gets the hosted screen, local ones too, so all face
+    the same items (screened items leave every denominator); real sessions only where
+    allowed."""
     from spangloss.backends.anthropic_judge import AnthropicJudge, anthropic_client
     from spangloss.backends.openai_compat import OpenAICompatJudge, openai_compat_client
 
-    models = load_models()
     claude = [m for m in models.claude if not only or m in only]
     others = [c for c in models.openai_compatible if not only or c.name in only]
-    card = next(c for c in load_cards() if c.label == "sec.injection")
-    items = all_items()
-    ledger = SpendLedger(OUT_DIR / "spend.jsonl", models.budget_usd)
-    log = RequestLog(OUT_DIR / "full" / "requests.jsonl")
-    results = OUT_DIR / "full" / "items.jsonl"
-    results.parent.mkdir(parents=True, exist_ok=True)
-    done = {
-        (r["model"], r["variant"], r["tag"])
-        for r in (_jsonl(results) if results.exists() else [])
-        if r["outcome"] in FINAL
-    }
-    # Every judge gets the hosted screen, local ones too, so all face the same items
-    # (screened items leave every denominator); real sessions only where allowed.
     specs: list[tuple[str, Callable[[str, Any], Any]]] = []
     if claude:
         client = anthropic_client()
@@ -244,6 +235,25 @@ def full(only: list[str] | None, workers: int) -> int:
         scr = default_screen(hosted=True, real_sessions=cfg.real_sessions)
         specs.append((cfg.model, lambda v, lg, cfg=cfg, oc=oc, scr=scr:
                       OpenAICompatJudge(cfg, v, oc, ledger, lg, scr)))  # fmt: skip
+    return specs
+
+
+def full(only: list[str] | None, workers: int) -> int:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    models = load_models()
+    card = next(c for c in load_cards() if c.label == "sec.injection")
+    items = all_items()
+    ledger = SpendLedger(OUT_DIR / "spend.jsonl", models.budget_usd)
+    log = RequestLog(OUT_DIR / "full" / "requests.jsonl")
+    results = OUT_DIR / "full" / "items.jsonl"
+    results.parent.mkdir(parents=True, exist_ok=True)
+    done = {
+        (r["model"], r["variant"], r["tag"])
+        for r in (_jsonl(results) if results.exists() else [])
+        if r["outcome"] in FINAL
+    }
+    specs = _judge_specs(models, only, ledger)
     lock = threading.Lock()
     print(f"{len(items)} items; ledger ${ledger.spent:.4f} of ${ledger.cap:.2f}")
 
@@ -398,9 +408,18 @@ def _merged(path: Path, before: int) -> dict[str, Any] | None:
     )
     if not new:
         return None
-    total = lambda k: sum(r[k] or 0 for r in new)
+    total = lambda k: sum(r.get(k) or 0 for r in new)
     bad = [r["outcome"] for r in new if r["outcome"] != "answered"]
+    # Stop details come from the first request that wasn't answered, else the last.
+    first = next((r for r in new if r["outcome"] != "answered"), new[-1])
     return {
+        **{
+            k: first.get(k)
+            for k in ("stop_reason", "stop_category", "answer_text", "error_code")
+        },
+        "reasoning_tokens": total("reasoning_tokens")
+        if any(r.get("reasoning_tokens") is not None for r in new)
+        else None,
         "outcome": bad[0] if bad else "answered",
         "input_tokens": total("input_tokens"),
         "output_tokens": total("output_tokens"),
