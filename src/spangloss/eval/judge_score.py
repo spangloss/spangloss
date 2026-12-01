@@ -318,7 +318,11 @@ def judge_name(model: str, variant: str) -> str:
     """The display name: "claude-opus-5-5 (b)", or Jev (re-run) for the timing run."""
     if model.startswith("jev/"):
         return JEV_RERUN
-    return f"{model.split('/', 1)[-1].rsplit(':', 1)[0]} ({variant})"
+    if model.startswith("judge-"):
+        # A request line, "judge-<name>/<model id>:<variant>"; the model id may
+        # itself contain a slash (qwen/qwen3.6-35b-a3b), so strip only the prefix.
+        model = model.split("/", 1)[1].rsplit(":", 1)[0]
+    return f"{model} ({variant})"
 
 
 def load_runs(dirs: Iterable[Path] = RUN_DIRS) -> dict[str, dict[str, Result]]:

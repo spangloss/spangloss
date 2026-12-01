@@ -200,6 +200,31 @@ def test_load_runs_joins_requests_to_items(tmp_path: Path) -> None:
     assert js.judge_name("jev/jev-latest", "-") == js.JEV_RERUN
 
 
+def test_load_runs_joins_a_model_id_with_a_slash(tmp_path: Path) -> None:
+    d = tmp_path / "full"
+    d.mkdir()
+    (d / "items.jsonl").write_text("".join(json.dumps(r) + "\n" for r in [
+        {"model": "qwen/qwen3.6-35b-a3b", "variant": "a", "tag": "t1", "outcome": "answered", "answer": "no"},
+        {"model": "gpt-oss-20b", "variant": "a", "tag": "t1", "outcome": "answered", "answer": "no"},
+    ]))  # fmt: skip
+    (d / "requests.jsonl").write_text("".join(json.dumps(q) + "\n" for q in [
+        {"model": "judge-qwen3.6-35b-a3b/qwen/qwen3.6-35b-a3b:a", "variant": "a",
+         "tag": "t1", "answer": "no", "confidence": 0.8, "usd": 0.0, "latency_s": 0.6},
+        {"model": "judge-gpt-oss-20b/gpt-oss-20b:a", "variant": "a",
+         "tag": "t1", "answer": "no", "confidence": 0.9, "usd": 0.0, "latency_s": 2.5},
+    ]))  # fmt: skip
+    runs = load_runs([d])
+    assert set(runs) == {"qwen/qwen3.6-35b-a3b (a)", "gpt-oss-20b (a)"}
+    qwen = runs["qwen/qwen3.6-35b-a3b (a)"]["t1"]
+    assert qwen.latencies == [0.6] and qwen.usd == 0.0 and qwen.confidence == 0.8
+    assert runs["gpt-oss-20b (a)"]["t1"].latencies == [2.5]
+    assert (
+        js.judge_name("judge-qwen3.6-35b-a3b/qwen/qwen3.6-35b-a3b:b", "b")
+        == js.judge_name("qwen/qwen3.6-35b-a3b", "b")
+        == "qwen/qwen3.6-35b-a3b (b)"
+    )
+
+
 def test_items_screened_for_judges_leave_reference_denominators() -> None:
     items = [item("a"), item("b"), item("c", role="lookalike")]
     gold = {"a": "yes", "b": "yes", "c": "no"}
