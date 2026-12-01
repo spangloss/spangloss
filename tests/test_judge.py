@@ -470,3 +470,48 @@ def test_hosted_entries_never_get_real_sessions(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="real sessions"):
         load_models(path)
+
+
+def test_openai_compat_logs_cut_off_reasoning(data_dir: Path) -> None:
+    body = chat("", finish="length")
+    body["usage"]["completion_tokens_details"] = {"reasoning_tokens": 1024}
+    with pytest.raises(JudgeUnparseable):
+        oa(data_dir, lambda r: httpx.Response(200, json=body)).ask(EVIDENCE, QUESTIONS)
+    rec = records(data_dir)[0]
+    assert rec["outcome"] == "unparseable"
+    assert rec["stop_reason"] == "length"
+    assert rec["reasoning_tokens"] == 1024
+    assert rec["answer_text"] is False
+
+
+def test_openai_compat_logs_error_code_not_message(data_dir: Path) -> None:
+    error = {"error": {"message": "evidence quoted back", "type": "invalid_request_error",
+                       "code": "unsupported_parameter", "param": "max_tokens"}}  # fmt: skip
+    with pytest.raises(RequestRejected) as e:
+        oa(data_dir, lambda r: httpx.Response(400, json=error)).ask(EVIDENCE, QUESTIONS)
+    rec = records(data_dir)[0]
+    assert rec["error_code"] == "unsupported_parameter:max_tokens"
+    assert "quoted" not in json.dumps(rec) and "quoted" not in str(e.value)
+    bad = {"error": {"code": "x y; rm", "param": None}}
+    with pytest.raises(RequestRejected):
+        oa(data_dir, lambda r: httpx.Response(400, json=bad)).ask(EVIDENCE, QUESTIONS)
+    assert records(data_dir)[-1]["error_code"] is None
+
+
+def test_openai_compat_token_param(data_dir: Path) -> None:
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json=chat('{"answer": "no", "confidence": 0.9}'))
+
+    oa(data_dir, handler).ask(EVIDENCE, QUESTIONS)
+    config = OpenAICompatConfig("c", "https://llm.test/v1", "m-1", "note", prices=PRICES,
+                                token_param="max_completion_tokens")  # fmt: skip
+    client = httpx.Client(
+        base_url=config.base_url, transport=httpx.MockTransport(handler)
+    )
+    OpenAICompatJudge(config, "b", client, ledger(data_dir, 25.0),
+                      RequestLog(data_dir / "r.jsonl"), ALLOW_ALL).ask(EVIDENCE, QUESTIONS)  # fmt: skip
+    assert seen[0]["max_tokens"] == 1024 and "max_completion_tokens" not in seen[0]
+    assert seen[1]["max_completion_tokens"] == 2048 and "max_tokens" not in seen[1]

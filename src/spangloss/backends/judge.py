@@ -252,6 +252,9 @@ class RequestRecord:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cache_read_tokens: int | None = None
+    reasoning_tokens: int | None = None  # hidden reasoning, where the API reports it
+    answer_text: bool | None = None  # whether any answer text came back at all
+    error_code: str | None = None  # the provider's structured error code:param
     usd: float | None = None
     latency_s: float | None = None  # the attempt that returned, without retry waits
     attempts: int = 1

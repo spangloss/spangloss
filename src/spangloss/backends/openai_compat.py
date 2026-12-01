@@ -63,6 +63,9 @@ class OpenAICompatConfig:
     prices: Prices | None = None  # required off this machine
     real_sessions: bool = False
     json_mode: str = "json_schema"  # or json_object, for servers without schemas
+    # The output-limit parameter: OpenAI's newer models reject max_tokens and take
+    # max_completion_tokens (which also covers hidden reasoning). Same limits.
+    token_param: str = "max_tokens"
     extra_body: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -113,7 +116,7 @@ class OpenAICompatJudge:
         self._ledger.reserve(reserve)
         body: dict[str, Any] = {
             "model": self.config.model,
-            "max_tokens": max_tokens,
+            self.config.token_param: max_tokens,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -127,6 +130,7 @@ class OpenAICompatJudge:
                 lambda: _post(self._client, body), _retryable
             )
         except httpx.HTTPStatusError as e:
+            record.error_code = _error_code(e.response)
             self._fail(record, reserve)
             status = e.response.status_code
             if status in (401, 402, 403, 404):
@@ -153,6 +157,8 @@ class OpenAICompatJudge:
         self._ledger.record(self.model, cost, reserved=reserve)
         record.input_tokens = prompt_tokens
         record.output_tokens = completion_tokens
+        details = usage.get("completion_tokens_details") or {}
+        record.reasoning_tokens = details.get("reasoning_tokens")
         record.usd = cost
         record.latency_s = latency
         record.attempts = attempts
@@ -163,6 +169,7 @@ class OpenAICompatJudge:
             if message.get("refusal") or record.stop_reason == "content_filter":
                 raise JudgeRefused(f"{self.config.name} declined to answer")
             text = message.get("content")
+            record.answer_text = isinstance(text, str) and bool(text.strip())
             if record.stop_reason == "length" or not isinstance(text, str):
                 raise JudgeUnparseable(f"{self.config.name}: no complete answer")
             parsed = parse_answer(text, self._variant)
@@ -202,6 +209,20 @@ def _response_format(mode: str, variant: Variant) -> dict[str, Any]:
             "strict": True,
         },
     }
+
+
+def _error_code(response: Any) -> str | None:
+    """The provider's structured error code and parameter, never its message
+    text, which can echo the request."""
+    try:
+        error = response.json().get("error") or {}
+    except ValueError:
+        return None
+    if not isinstance(error, dict):
+        return None
+    parts = [error.get("code"), error.get("param")]
+    ok = [p for p in parts if isinstance(p, str) and p.replace("_", "").isalnum()]
+    return ":".join(p[:64] for p in ok) or None
 
 
 def _post(client: Any, body: dict[str, Any]) -> dict[str, Any]:

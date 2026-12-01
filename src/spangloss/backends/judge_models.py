@@ -22,7 +22,7 @@ from spangloss.backends.openai_compat import OpenAICompatConfig
 MODELS_FILE = Path("eval/llm-judge.models.toml")
 ENTRY_KEYS = {
     "name", "base_url", "model", "note", "key_variable", "prices", "real_sessions",
-    "json_mode", "extra_body",
+    "json_mode", "extra_body", "token_param",
 }  # fmt: skip
 
 
@@ -72,7 +72,10 @@ def _entry(entry: dict[str, Any], path: Path) -> OpenAICompatConfig:
         real_sessions=bool(entry.get("real_sessions", False)),
         json_mode=entry.get("json_mode", "json_schema"),
         extra_body=dict(entry.get("extra_body", {})),
+        token_param=entry.get("token_param", "max_tokens"),
     )
+    if config.token_param not in ("max_tokens", "max_completion_tokens"):
+        raise ValueError(f"{path}: unknown token_param {config.token_param!r}")
     if not config.local and config.prices is None:
         raise ValueError(f"{path}: {config.name} is hosted, so it needs prices")
     if not config.local and config.real_sessions:
