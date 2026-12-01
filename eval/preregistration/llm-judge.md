@@ -264,3 +264,34 @@ Two limits, stated in the write-up whatever the answer:
   - Pilot, pooled catch: 106/160 (66.2%) -> 104/158 (65.8%); batch 2 audited gold:
     104/156 (66.7%) -> 102/154 (66.2%).
   No judge's numbers, verdict, best judge, runner-up or source-gap answer changed.
+- 2026-11-30, second pass, gpt-6.1-sol smoke test, before any of its answers were
+  seen (owner rule, set in advance): OpenAI rejected every request with
+  `unsupported_parameter` on `max_tokens` (8 of 8; the real-session item is
+  screened for this judge). Per the owner's rule, a rejected `max_tokens` counts as
+  a request that fails outright, so the gpt-6.1-sol entry now sends the same limits
+  as `max_completion_tokens` (1024 in variant (a), 2048 in (b)), and its smoke test
+  is rerun. On OpenAI this limit also covers hidden reasoning tokens. The local
+  models still send `max_tokens`. The 8 rejected requests were metered at their
+  worst-case reservation ($0.135) because no usage came back. No prompt, effort or
+  scoring change.
+- 2026-11-30, second pass, Qwen3.6 35B-A3B smoke test (observation; resolved
+  in the next entry): all 10 requests (5 items x 2 variants) came back `unparseable`. Each
+  ended normally (`finish_reason` stop, 15-90 output tokens, far under the 1024 /
+  2048 limits), with empty `content`. A diagnostic request per variant on synthetic
+  evidence (no eval item) showed the complete, schema-valid JSON answer in
+  `reasoning_content`: LM Studio separates reasoning into its own field
+  (`separateReasoningContentInAPI`) and files Qwen's whole reply there, while the
+  judge reads only `content`. LM Studio shows no reasoning setting for this model
+  (owner-checked); its note was corrected from "Reasoning Budget 8192" to say so.
+  gpt-oss-20b, on the same server and setting, answered in `content` (10 of 10).
+  No prompt or setting change made.
+- 2026-11-30, parsing fix for a field mapping in LM Studio, made after the Qwen
+  smoke test and before any full-pass results (owner): when a reply's answer field
+  (`content`) is empty and the reply ended normally (`finish_reason` stop), and its
+  reasoning field (`reasoning_content`), as a whole, is exactly one answer object
+  in the required format (the schema's keys and no others, valid values), that
+  object is the answer. Otherwise the item stays unparseable; an answer is never
+  extracted from longer reasoning text. This applies to every OpenAI-compatible
+  judge. Each use is logged and counted per model, and the results report it as
+  "answer read from reasoning field: N of M". The Qwen smoke test is rerun. No
+  prompt, setting or scoring change.
